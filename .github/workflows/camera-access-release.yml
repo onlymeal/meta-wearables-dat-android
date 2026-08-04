@@ -45,25 +45,85 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          build-root-directory: samples/CameraAccess
 
-      - name: Decode release keystore
+      # An unset secret arrives as an empty string, so check them up front rather than letting
+      # the build fail minutes later with a misleading "keystore password was incorrect".
+      - name: Check required secrets
         env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+          APPLICATION_ID: ${{ secrets.APPLICATION_ID }}
+          CLIENT_TOKEN: ${{ secrets.CLIENT_TOKEN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::KEYSTORE_BASE64 secret is not set — cannot sign the release APK."
+          missing=""
+          for name in GH_PACKAGES_TOKEN APPLICATION_ID CLIENT_TOKEN KEYSTORE_BASE64 \
+                      KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing or empty repository secrets:$missing"
             exit 1
           fi
+
+      - name: Decode and verify signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           # Fail loudly if the secret was not valid base64 / not a real keystore.
           if [ ! -s "$RUNNER_TEMP/release.keystore" ]; then
             echo "::error::Decoded keystore is empty — check the KEYSTORE_BASE64 secret."
             exit 1
           fi
+          # A PKCS12 keystore is MAC'd as a whole, so a truncated KEYSTORE_BASE64 and a wrong
+          # KEYSTORE_PASSWORD both surface as "keystore password was incorrect". Print the
+          # decoded file's identity so the two can be told apart: compare it against
+          # `stat -c%s release.keystore` and `sha256sum release.keystore` on the machine that
+          # holds the original.
+          echo "Decoded keystore: $(stat -c%s "$RUNNER_TEMP/release.keystore") bytes, sha256 $(sha256sum "$RUNNER_TEMP/release.keystore" | cut -d' ' -f1)"
+          # Copy/paste into the secrets UI easily picks up a stray newline or space.
+          for name in KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            value="${!name}"
+            trimmed="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [ "$value" != "$trimmed" ]; then
+              echo "::warning::$name has leading or trailing whitespace, which is part of the value and will not match."
+            fi
+          done
+          # Signing a throwaway jar exercises the same load-keystore/read-key path as
+          # packageRelease, so a wrong password or alias fails here in seconds rather than
+          # minutes into the Gradle build. keytool alone is not enough: on a PKCS12 keystore it
+          # silently falls back to the store password instead of rejecting a bad key password.
+          printf 'probe' > "$RUNNER_TEMP/probe.txt"
+          jar cf "$RUNNER_TEMP/probe.jar" -C "$RUNNER_TEMP" probe.txt
+          if ! jarsigner -keystore "$RUNNER_TEMP/release.keystore" \
+                -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+                "$RUNNER_TEMP/probe.jar" "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::KEYSTORE_PASSWORD, KEY_PASSWORD or KEY_ALIAS is wrong for this keystore. Its actual contents:"
+            keytool -list -keystore "$RUNNER_TEMP/release.keystore" \
+              -storepass "$KEYSTORE_PASSWORD" 2>&1 | head -20 || true
+            # Fingerprint the credentials so a stored secret can be compared against the value it
+            # was meant to hold, without printing the secret. Reproduce locally with:
+            #   printf '%s' "$VALUE" | sha256sum | cut -c1-8
+            # A truncated hash of a high-entropy password is not usefully reversible, and this
+            # only runs on the failure path.
+            echo "Stored credential fingerprints:"
+            for name in KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+              value="${!name}"
+              echo "  $name: ${#value} chars, sha256 $(printf '%s' "$value" | sha256sum | cut -c1-8)"
+            done
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/probe.txt"
 
-      - name: Build release APK
+      - name: Assemble the APK
         env:
           # GitHub Packages hosts the com.meta.wearable artifacts (see settings.gradle.kts).
           # Needs a classic PAT with read:packages.
@@ -76,6 +136,8 @@ jobs:
           ORG_GRADLE_PROJECT_release_store_password: ${{ secrets.KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_release_key_alias: ${{ secrets.KEY_ALIAS }}
           ORG_GRADLE_PROJECT_release_key_password: ${{ secrets.KEY_PASSWORD }}
+          # Never let CI fall back to the checked-in sample keystore.
+          ORG_GRADLE_PROJECT_require_release_signing: "true"
         run: ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Verify APK signature

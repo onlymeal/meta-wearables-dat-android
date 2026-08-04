@@ -50,6 +50,11 @@ Configure these repository secrets:
 | `KEY_ALIAS` | Key alias inside the keystore |
 | `KEY_PASSWORD` | Key password |
 
+All seven are required — the workflow checks them up front and fails with the list of missing ones,
+because an unset secret arrives as an empty string and would otherwise surface much later as a
+confusing `keystore password was incorrect` error. For a PKCS12 keystore (what `keytool` produces
+by default) `KEY_PASSWORD` is the same value as `KEYSTORE_PASSWORD`.
+
 The same settings work locally — put `mwdat_application_id`, `mwdat_client_token`,
 `release_store_file`, `release_store_password`, `release_key_alias`, and `release_key_password` in
 `local.properties`, or pass them as `-P` properties. When the release signing settings are absent,

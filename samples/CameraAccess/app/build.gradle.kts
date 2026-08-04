@@ -28,8 +28,12 @@ val localProperties =
  * `ORG_GRADLE_PROJECT_<name>` environment variable, which is how CI injects secrets), then falls
  * back to `local.properties` for local development.
  */
+// Blank counts as unset: CI injects an empty string for every secret that is not configured, and a
+// half-configured signing config fails deep inside packageRelease with a misleading message.
 val buildSetting: (String) -> String? = { name ->
-  providers.gradleProperty(name).orNull ?: localProperties.getProperty(name)
+  (providers.gradleProperty(name).orNull ?: localProperties.getProperty(name))?.takeIf {
+    it.isNotBlank()
+  }
 }
 
 // Release signing is opt-in: when these are not supplied the release build falls back to the
@@ -43,6 +47,15 @@ val hasReleaseSigning =
         releaseStorePassword != null &&
         releaseKeyAlias != null &&
         releaseKeyPassword != null
+
+// CI sets this so a missing or misspelled signing secret fails loudly instead of silently
+// producing an APK signed with the checked-in sample keystore.
+if (buildSetting("require_release_signing").toBoolean() && !hasReleaseSigning) {
+  throw GradleException(
+      "Release signing is required but not fully configured. Set release_store_file, " +
+          "release_store_password, release_key_alias, and release_key_password " +
+          "(release_store_file must point at an existing keystore).")
+}
 
 android {
   namespace = "com.meta.wearable.dat.externalsampleapps.cameraaccess"
