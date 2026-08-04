@@ -1,0 +1,3 @@
+# Signing keystores must never be committed.
+*.keystore
+*.jks
