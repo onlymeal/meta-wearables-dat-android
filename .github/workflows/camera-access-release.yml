@@ -48,20 +48,58 @@ jobs:
         with:
           build-root-directory: samples/CameraAccess
 
-      - name: Decode release keystore
+      # An unset secret arrives as an empty string, so check them up front rather than letting
+      # the build fail minutes later with a misleading "keystore password was incorrect".
+      - name: Check required secrets
         env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
+          APPLICATION_ID: ${{ secrets.APPLICATION_ID }}
+          CLIENT_TOKEN: ${{ secrets.CLIENT_TOKEN }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::KEYSTORE_BASE64 secret is not set — cannot sign the release APK."
+          missing=""
+          for name in GH_PACKAGES_TOKEN APPLICATION_ID CLIENT_TOKEN KEYSTORE_BASE64 \
+                      KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing or empty repository secrets:$missing"
             exit 1
           fi
+
+      - name: Decode and verify release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           # Fail loudly if the secret was not valid base64 / not a real keystore.
           if [ ! -s "$RUNNER_TEMP/release.keystore" ]; then
             echo "::error::Decoded keystore is empty — check the KEYSTORE_BASE64 secret."
             exit 1
           fi
+          # Signing a throwaway jar exercises the same load-keystore/read-key path as
+          # packageRelease, so a wrong password or alias fails here in seconds rather than
+          # minutes into the Gradle build. keytool alone is not enough: on a PKCS12 keystore it
+          # silently falls back to the store password instead of rejecting a bad key password.
+          printf 'probe' > "$RUNNER_TEMP/probe.txt"
+          jar cf "$RUNNER_TEMP/probe.jar" -C "$RUNNER_TEMP" probe.txt
+          if ! jarsigner -keystore "$RUNNER_TEMP/release.keystore" \
+                -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+                "$RUNNER_TEMP/probe.jar" "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::KEYSTORE_PASSWORD, KEY_PASSWORD or KEY_ALIAS is wrong for this keystore. Its actual contents:"
+            keytool -list -keystore "$RUNNER_TEMP/release.keystore" \
+              -storepass "$KEYSTORE_PASSWORD" 2>&1 | head -20 || true
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/probe.txt"
 
       - name: Build release APK
         env:
@@ -76,6 +114,8 @@ jobs:
           ORG_GRADLE_PROJECT_release_store_password: ${{ secrets.KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_release_key_alias: ${{ secrets.KEY_ALIAS }}
           ORG_GRADLE_PROJECT_release_key_password: ${{ secrets.KEY_PASSWORD }}
+          # Never let CI fall back to the checked-in sample keystore.
+          ORG_GRADLE_PROJECT_require_release_signing: "true"
         run: ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Verify APK signature
