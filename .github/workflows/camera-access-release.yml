@@ -109,6 +109,16 @@ jobs:
             echo "::error::KEYSTORE_PASSWORD, KEY_PASSWORD or KEY_ALIAS is wrong for this keystore. Its actual contents:"
             keytool -list -keystore "$RUNNER_TEMP/release.keystore" \
               -storepass "$KEYSTORE_PASSWORD" 2>&1 | head -20 || true
+            # Fingerprint the credentials so a stored secret can be compared against the value it
+            # was meant to hold, without printing the secret. Reproduce locally with:
+            #   printf '%s' "$VALUE" | sha256sum | cut -c1-8
+            # A truncated hash of a high-entropy password is not usefully reversible, and this
+            # only runs on the failure path.
+            echo "Stored credential fingerprints:"
+            for name in KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+              value="${!name}"
+              echo "  $name: ${#value} chars, sha256 $(printf '%s' "$value" | sha256sum | cut -c1-8)"
+            done
             exit 1
           fi
           rm -f "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/probe.txt"
