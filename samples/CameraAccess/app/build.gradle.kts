@@ -6,6 +6,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -13,6 +14,35 @@ plugins {
   alias(libs.plugins.jetbrains.kotlin.android)
   alias(libs.plugins.compose.compiler)
 }
+
+val localProperties =
+    Properties().apply {
+      val localPropertiesFile = rootProject.file("local.properties")
+      if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use(::load)
+      }
+    }
+
+/**
+ * Reads a build setting from a Gradle property first (`-P<name>` or the
+ * `ORG_GRADLE_PROJECT_<name>` environment variable, which is how CI injects secrets), then falls
+ * back to `local.properties` for local development.
+ */
+val buildSetting: (String) -> String? = { name ->
+  providers.gradleProperty(name).orNull ?: localProperties.getProperty(name)
+}
+
+// Release signing is opt-in: when these are not supplied the release build falls back to the
+// checked-in sample keystore so local builds keep working without any extra setup.
+val releaseStoreFile = buildSetting("release_store_file")?.let { file(it) }?.takeIf { it.exists() }
+val releaseStorePassword = buildSetting("release_store_password")
+val releaseKeyAlias = buildSetting("release_key_alias")
+val releaseKeyPassword = buildSetting("release_key_password")
+val hasReleaseSigning =
+    releaseStoreFile != null &&
+        releaseStorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null
 
 android {
   namespace = "com.meta.wearable.dat.externalsampleapps.cameraaccess"
@@ -32,22 +62,10 @@ android {
     // Meta Wearables Device Access Toolkit Setup
     // Without Developer Mode, these values need to be set with credentials from the app registered
     // in Wearables Developer Center
-    manifestPlaceholders["mwdat_application_id"] = ""
-    manifestPlaceholders["mwdat_client_token"] = ""
+    manifestPlaceholders["mwdat_application_id"] = buildSetting("mwdat_application_id") ?: ""
+    manifestPlaceholders["mwdat_client_token"] = buildSetting("mwdat_client_token") ?: ""
   }
 
-  buildTypes {
-    release {
-      isMinifyEnabled = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debug")
-    }
-  }
-  compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-  }
-  packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
   signingConfigs {
     getByName("debug") {
       storeFile = file("sample.keystore")
@@ -55,7 +73,30 @@ android {
       keyAlias = "sample"
       keyPassword = "sample"
     }
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
+
+  buildTypes {
+    release {
+      isMinifyEnabled = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfig =
+          if (hasReleaseSigning) signingConfigs.getByName("release")
+          else signingConfigs.getByName("debug")
+    }
+  }
+  compileOptions {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+  packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
