@@ -31,6 +31,34 @@ A sample Android application demonstrating integration with Meta Wearables Devic
 1. Click **File** > **Sync Project with Gradle Files**
 1. Click **Run** > **Run...** > **app**
 
+### Building a signed release with GitHub Actions
+
+The `CameraAccess Release Build` workflow (`.github/workflows/camera-access-release.yml`) builds a
+signed release APK on JDK 17 and attaches it to the GitHub Release for the pushed tag (`v*` or
+`camera-access-v*`). It can also be run manually via **workflow_dispatch**, which leaves the APK as
+a workflow artifact instead.
+
+Configure these repository secrets:
+
+| Secret | Purpose |
+| --- | --- |
+| `GH_PACKAGES_TOKEN` | Classic PAT with `read:packages` to fetch the `com.meta.wearable` artifacts from GitHub Packages |
+| `APPLICATION_ID` | Wearables Developer Center application ID, injected into the `mwdat_application_id` manifest placeholder |
+| `CLIENT_TOKEN` | Wearables Developer Center client token, injected into the `mwdat_client_token` manifest placeholder |
+| `KEYSTORE_BASE64` | Base64-encoded release keystore (`base64 -w0 release.keystore`) |
+| `KEYSTORE_PASSWORD` | Keystore password |
+| `KEY_ALIAS` | Key alias inside the keystore |
+| `KEY_PASSWORD` | Key password |
+
+The same settings work locally — put `mwdat_application_id`, `mwdat_client_token`,
+`release_store_file`, `release_store_password`, `release_key_alias`, and `release_key_password` in
+`local.properties`, or pass them as `-P` properties. When the release signing settings are absent,
+the release build falls back to the checked-in `sample.keystore`.
+
+`scripts/generate_release_keystore.sh` in the repository root generates a keystore and prints both
+its base64 encoding and the certificate SHA-256 fingerprint to register in the Wearables Developer
+Center.
+
 ## Running the app
 
 1. Turn 'Developer Mode' on in the Meta AI app.
