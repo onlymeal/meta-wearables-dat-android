@@ -70,7 +70,7 @@ jobs:
             exit 1
           fi
 
-      - name: Decode and verify release keystore
+      - name: Decode and verify signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -83,6 +83,20 @@ jobs:
             echo "::error::Decoded keystore is empty — check the KEYSTORE_BASE64 secret."
             exit 1
           fi
+          # A PKCS12 keystore is MAC'd as a whole, so a truncated KEYSTORE_BASE64 and a wrong
+          # KEYSTORE_PASSWORD both surface as "keystore password was incorrect". Print the
+          # decoded file's identity so the two can be told apart: compare it against
+          # `stat -c%s release.keystore` and `sha256sum release.keystore` on the machine that
+          # holds the original.
+          echo "Decoded keystore: $(stat -c%s "$RUNNER_TEMP/release.keystore") bytes, sha256 $(sha256sum "$RUNNER_TEMP/release.keystore" | cut -d' ' -f1)"
+          # Copy/paste into the secrets UI easily picks up a stray newline or space.
+          for name in KEYSTORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            value="${!name}"
+            trimmed="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [ "$value" != "$trimmed" ]; then
+              echo "::warning::$name has leading or trailing whitespace, which is part of the value and will not match."
+            fi
+          done
           # Signing a throwaway jar exercises the same load-keystore/read-key path as
           # packageRelease, so a wrong password or alias fails here in seconds rather than
           # minutes into the Gradle build. keytool alone is not enough: on a PKCS12 keystore it
@@ -99,7 +113,7 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/probe.txt"
 
-      - name: Build release APK
+      - name: Assemble the APK
         env:
           # GitHub Packages hosts the com.meta.wearable artifacts (see settings.gradle.kts).
           # Needs a classic PAT with read:packages.
