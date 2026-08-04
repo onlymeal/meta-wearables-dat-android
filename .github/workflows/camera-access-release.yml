@@ -45,8 +45,6 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          build-root-directory: samples/CameraAccess
 
       # An unset secret arrives as an empty string, so check them up front rather than letting
       # the build fail minutes later with a misleading "keystore password was incorrect".
