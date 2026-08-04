@@ -7,13 +7,19 @@
 name: CameraAccess Release Build
 
 # Tag pushes produce a signed APK and attach it to the matching GitHub Release.
-# Manual runs build the same APK and leave it as a workflow artifact.
+# Manual runs build the same APK and leave it as a workflow artifact, unless release_tag is
+# given — that publishes a Release too, for cutting one without pushing a tag locally.
 on:
   push:
     tags:
       - "v*"
       - "camera-access-v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Publish to a Release under this tag (e.g. v1.0.0). Empty = artifact only."
+        required: false
+        type: string
 
 permissions:
   contents: write # required to create/upload the GitHub Release
@@ -158,9 +164,14 @@ jobs:
 
       - name: Stage APK for upload
         id: stage
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [ -n "$RELEASE_TAG" ]; then
+            VERSION="$RELEASE_TAG"
+          else
             VERSION="${GITHUB_SHA::7}"
           fi
           NAME="CameraAccess-${VERSION}.apk"
@@ -180,13 +191,23 @@ jobs:
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           APK_PATH: ${{ steps.stage.outputs.apk_path }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            TARGET=""
+          else
+            TAG="$RELEASE_TAG"
+            # Point the new tag at the commit this run actually built, so the Release and its
+            # APK can never describe different code.
+            TARGET="--target $GITHUB_SHA"
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            # shellcheck disable=SC2086 # TARGET is either empty or a two-word flag
+            gh release create "$TAG" --title "$TAG" --generate-notes $TARGET
           fi
           gh release upload "$TAG" "$APK_PATH" --clobber
