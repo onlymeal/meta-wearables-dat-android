@@ -55,6 +55,13 @@ because an unset secret arrives as an empty string and would otherwise surface m
 confusing `keystore password was incorrect` error. For a PKCS12 keystore (what `keytool` produces
 by default) `KEY_PASSWORD` is the same value as `KEYSTORE_PASSWORD`.
 
+A manual run also accepts `dev_mode`, which builds with `mwdat_application_id` and
+`mwdat_client_token` set to `0` and R8 disabled. That is the Developer Mode configuration: it
+skips release-channel gating, so the glasses become eligible with Developer Mode switched on in
+the Meta AI app, without the project having been distributed. The APK is still signed with the
+release keystore so it installs over a production build, its filename is suffixed `-devmode`, and
+the workflow refuses to publish it to a Release.
+
 The same settings work locally — put `mwdat_application_id`, `mwdat_client_token`,
 `release_store_file`, `release_store_password`, `release_key_alias`, and `release_key_password` in
 `local.properties`, or pass them as `-P` properties. When the release signing settings are absent,

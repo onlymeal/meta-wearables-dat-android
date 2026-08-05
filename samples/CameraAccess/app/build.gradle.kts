@@ -98,7 +98,9 @@ android {
 
   buildTypes {
     release {
-      isMinifyEnabled = true
+      // Off for Developer Mode diagnostic builds, so a problem can be attributed to the app
+      // rather than to R8 having stripped something.
+      isMinifyEnabled = buildSetting("release_minify")?.toBoolean() ?: true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig =
           if (hasReleaseSigning) signingConfigs.getByName("release")

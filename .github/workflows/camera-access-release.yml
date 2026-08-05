@@ -20,6 +20,11 @@ on:
         description: "Publish to a Release under this tag (e.g. v1.0.0). Empty = artifact only."
         required: false
         type: string
+      dev_mode:
+        description: "Developer Mode build: mwdat IDs set to 0 and R8 off. Not for distribution."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write # required to create/upload the GitHub Release
@@ -52,10 +57,19 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # A Developer Mode APK bypasses release-channel gating and is only for local testing, so
+      # it must never reach a Release.
+      - name: Reject publishing a Developer Mode build
+        if: inputs.dev_mode && inputs.release_tag != ''
+        run: |
+          echo "::error::dev_mode cannot be combined with release_tag — a Developer Mode APK must not be published to a Release."
+          exit 1
+
       # An unset secret arrives as an empty string, so check them up front rather than letting
       # the build fail minutes later with a misleading "keystore password was incorrect".
       - name: Check required secrets
         env:
+          DEV_MODE: ${{ inputs.dev_mode }}
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
           APPLICATION_ID: ${{ secrets.APPLICATION_ID }}
           CLIENT_TOKEN: ${{ secrets.CLIENT_TOKEN }}
@@ -64,9 +78,15 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          # Developer Mode hardcodes the mwdat IDs, so the Developer Center credentials are not
+          # needed. The keystore still is: signing with the same key lets the build install over
+          # an existing production install instead of being rejected for a signature mismatch.
+          required="GH_PACKAGES_TOKEN KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD"
+          if [ "$DEV_MODE" != "true" ]; then
+            required="$required APPLICATION_ID CLIENT_TOKEN"
+          fi
           missing=""
-          for name in GH_PACKAGES_TOKEN APPLICATION_ID CLIENT_TOKEN KEYSTORE_BASE64 \
-                      KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          for name in $required; do
             if [ -z "${!name}" ]; then
               missing="$missing $name"
             fi
@@ -136,15 +156,30 @@ jobs:
           GH_PACKAGES_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN }}
           # ORG_GRADLE_PROJECT_* becomes a Gradle project property, so secrets never appear
           # on the command line. These feed the manifest placeholders and signing config.
-          ORG_GRADLE_PROJECT_mwdat_application_id: ${{ secrets.APPLICATION_ID }}
-          ORG_GRADLE_PROJECT_mwdat_client_token: ${{ secrets.CLIENT_TOKEN }}
           ORG_GRADLE_PROJECT_release_store_file: ${{ runner.temp }}/release.keystore
           ORG_GRADLE_PROJECT_release_store_password: ${{ secrets.KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_release_key_alias: ${{ secrets.KEY_ALIAS }}
           ORG_GRADLE_PROJECT_release_key_password: ${{ secrets.KEY_PASSWORD }}
           # Never let CI fall back to the checked-in sample keystore.
           ORG_GRADLE_PROJECT_require_release_signing: "true"
-        run: ./gradlew --no-daemon --stacktrace assembleRelease
+          DEV_MODE: ${{ inputs.dev_mode }}
+          APPLICATION_ID: ${{ secrets.APPLICATION_ID }}
+          CLIENT_TOKEN: ${{ secrets.CLIENT_TOKEN }}
+        run: |
+          # Branch in the shell rather than in a GitHub expression: the literal "0" these
+          # placeholders need is falsy to the expression evaluator, so a `&&/||` ternary would
+          # silently fall through to the production credentials.
+          if [ "$DEV_MODE" = "true" ]; then
+            export ORG_GRADLE_PROJECT_mwdat_application_id=0
+            export ORG_GRADLE_PROJECT_mwdat_client_token=0
+            # Keep R8 out of the picture so a Developer Mode build also rules out obfuscation.
+            export ORG_GRADLE_PROJECT_release_minify=false
+            echo "Developer Mode build: mwdat IDs are 0 and R8 is disabled."
+          else
+            export ORG_GRADLE_PROJECT_mwdat_application_id="$APPLICATION_ID"
+            export ORG_GRADLE_PROJECT_mwdat_client_token="$CLIENT_TOKEN"
+          fi
+          ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Verify APK signature
         run: |
@@ -166,6 +201,7 @@ jobs:
         id: stage
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          DEV_MODE: ${{ inputs.dev_mode }}
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME}"
@@ -173,6 +209,10 @@ jobs:
             VERSION="$RELEASE_TAG"
           else
             VERSION="${GITHUB_SHA::7}"
+          fi
+          # Mark it in the filename so a Developer Mode APK is never mistaken for a shippable one.
+          if [ "$DEV_MODE" = "true" ]; then
+            VERSION="${VERSION}-devmode"
           fi
           NAME="CameraAccess-${VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/$NAME"
